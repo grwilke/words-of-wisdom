@@ -74,6 +74,47 @@ export function wsUrlForLocation(loc) {
   return `${proto}//${loc.host}/ws`;
 }
 
+/**
+ * Two-tap confirmation state transition.
+ * Returns { confirmed: false, armedUntilMs: nowMs + windowMs } on initial or expired tap,
+ * and { confirmed: true, armedUntilMs: 0 } on second tap within windowMs.
+ */
+export function advanceTwoTap(armedUntilMs, nowMs, windowMs = 3500) {
+  const armed = Number.isFinite(armedUntilMs) ? armedUntilMs : 0;
+  const t = Number.isFinite(nowMs) ? nowMs : 0;
+  const w = Number.isFinite(windowMs) && windowMs > 0 ? windowMs : 0;
+  if (armed > 0 && t < armed) {
+    return { confirmed: true, armedUntilMs: 0 };
+  }
+  return { confirmed: false, armedUntilMs: t + w };
+}
+
+/**
+ * Two-tap End Game confirmation state transition.
+ * Returns { confirmed: false, armedUntilMs: nowMs + windowMs } on initial or expired tap,
+ * and { confirmed: true, armedUntilMs: 0 } on second tap within windowMs.
+ */
+export function advanceEndGameTap(prevState, nowMs, windowMs = 3500) {
+  return advanceTwoTap(prevState?.armedUntilMs, nowMs, windowMs);
+}
+
+/**
+ * Prevents accidental tap-through immediately after a phase/view transition.
+ */
+export function isViewTapGuarded(viewShownAtMs, nowMs, guardMs = 400) {
+  if (
+    !Number.isFinite(viewShownAtMs) ||
+    viewShownAtMs <= 0 ||
+    !Number.isFinite(nowMs) ||
+    !Number.isFinite(guardMs) ||
+    guardMs <= 0
+  ) {
+    return false;
+  }
+  const elapsed = nowMs - viewShownAtMs;
+  return elapsed >= 0 && elapsed < guardMs;
+}
+
 // ---- Browser Runtime ----
 if (typeof document !== 'undefined') {
   const STORAGE_KEY = 'wow_player_token';
@@ -81,9 +122,22 @@ if (typeof document !== 'undefined') {
 
   let socket = null;
   let state = null;
+  let isConnected = false;
   let selectedAvatar = AVATARS[0].id;
   let wildcardAccepted = false;
   let doubleDownArmed = false;
+  let optimisticVoteId = null;
+  let submittingMetaphor = false;
+  let activeViewId = 'view-join';
+  let viewShownAtMs = 0;
+  let endGameTapState = { armedUntilMs: 0 };
+  let endGameArmTimer = null;
+  let panicArmedUntilMs = 0;
+  let panicArmTimer = null;
+  let swapArmedUntilMs = 0;
+  let swapArmTimer = null;
+  let wakeLockSentinel = null;
+  let wakeLockInFlight = null;
   let countdownAnchorMs = 0;
   let countdownAt = Date.now();
   let lastTurnKey = '';
@@ -93,12 +147,78 @@ if (typeof document !== 'undefined') {
   const $ = (id) => document.getElementById(id);
   const views = ['view-join', 'view-lobby', 'view-sage-write', 'view-wait-write', 'view-guess', 'view-reveal', 'view-podium'];
 
+  function resetEndGameArm() {
+    clearTimeout(endGameArmTimer);
+    endGameArmTimer = null;
+    endGameTapState = { armedUntilMs: 0 };
+    const btn = $('btn-end-early');
+    if (btn) {
+      btn.classList.remove('armed');
+      btn.textContent = 'End Game';
+    }
+  }
+
+  function resetPanicArm() {
+    clearTimeout(panicArmTimer);
+    panicArmTimer = null;
+    panicArmedUntilMs = 0;
+    const btn = $('btn-panic-draft');
+    if (btn) {
+      btn.classList.remove('armed');
+      btn.textContent = '🎲 Panic Draft';
+    }
+  }
+
+  function resetSwapArm() {
+    clearTimeout(swapArmTimer);
+    swapArmTimer = null;
+    swapArmedUntilMs = 0;
+    const btn = $('btn-reroll');
+    if (btn) {
+      btn.classList.remove('armed');
+      const left = state?.rerollsLeft || 0;
+      btn.textContent = left > 0 ? `🎲 Swap Secret Lesson (${left} left)` : '🎲 Lesson Already Swapped';
+    }
+  }
+
+  function setSecretVeiled(veiled) {
+    const scrollEl = $('secret-scroll');
+    const hintEl = $('scroll-veil-hint');
+    if (!scrollEl) return;
+    scrollEl.classList.toggle('veiled', !!veiled);
+    scrollEl.setAttribute('aria-pressed', String(!!veiled));
+    if (hintEl) hintEl.textContent = veiled ? ' · Tap to peek' : ' · Tap to hide';
+  }
+
+  function resetAllArmedButtons() {
+    resetEndGameArm();
+    resetPanicArm();
+    resetSwapArm();
+  }
+
+  function updateWaitArcadeState() {
+    if (typeof syncWaitArcade !== 'function') return;
+    const waitView = $('view-wait-write');
+    const drawer = $('wait-activities-drawer');
+    const isWaitVisible = activeViewId === 'view-wait-write' && Boolean(waitView && !waitView.hidden);
+    const isDrawerOpen = Boolean(drawer && drawer.open);
+    const isPageVisible = document.visibilityState === 'visible';
+    syncWaitArcade(isWaitVisible && isDrawerOpen && isPageVisible);
+  }
+
   function showView(id) {
+    if (id !== activeViewId) {
+      activeViewId = id;
+      viewShownAtMs = Date.now();
+      resetAllArmedButtons();
+      const hostOptions = $('reveal-host-options');
+      if (hostOptions) hostOptions.open = false;
+    }
     for (const v of views) {
       const el = $(v);
       if (el) el.hidden = v !== id;
     }
-    if (typeof syncWaitArcade === 'function') syncWaitArcade(id === 'view-wait-write');
+    updateWaitArcadeState();
   }
 
   function showToast(msg) {
@@ -114,10 +234,78 @@ if (typeof document !== 'undefined') {
     try { navigator.vibrate?.(pattern); } catch {}
   }
 
+  function syncInteractiveControls() {
+    const offline = !isConnected;
+    const gameplayIds = [
+      'btn-add-bot', 'btn-rm-bot', 'toggle-strict', 'btn-panic-draft',
+      'btn-double-down', 'btn-applause', 'btn-next', 'btn-end-early',
+      'btn-play-again', 'btn-silly-idea', 'btn-submit-silly',
+    ];
+    for (const id of gameplayIds) {
+      const el = $(id);
+      if (el) el.disabled = offline;
+    }
+    const startBtn = $('btn-start');
+    if (startBtn) startBtn.disabled = offline || !state?.canStart;
+
+    const rerollBtn = $('btn-reroll');
+    if (rerollBtn) rerollBtn.disabled = offline || (state?.rerollsLeft || 0) <= 0;
+
+    const submitBtn = $('btn-submit-metaphor');
+    if (submitBtn) submitBtn.disabled = offline || submittingMetaphor;
+
+    document.querySelectorAll('.seg, .react-btn').forEach((btn) => {
+      btn.disabled = offline;
+    });
+
+    const optList = $('options-list');
+    if (optList) {
+      const voteLocked = Boolean(optimisticVoteId || state?.myChoiceId);
+      optList.querySelectorAll('.option-btn').forEach((btn) => {
+        btn.disabled = offline || voteLocked;
+      });
+    }
+  }
+
+  function setConnected(connected) {
+    isConnected = !!connected;
+    const banner = $('offline-banner');
+    if (banner) banner.hidden = isConnected;
+    syncInteractiveControls();
+  }
+
   function send(obj) {
     if (socket && socket.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify(obj));
+      return true;
     }
+    setConnected(false);
+    showToast('Reconnecting to TV…');
+    return false;
+  }
+
+  async function acquireWakeLock() {
+    if (typeof navigator === 'undefined' || !navigator.wakeLock) return;
+    if (document.visibilityState !== 'visible') return;
+    if (wakeLockSentinel && !wakeLockSentinel.released) return;
+    if (wakeLockInFlight) return wakeLockInFlight;
+
+    wakeLockInFlight = navigator.wakeLock.request('screen')
+      .then((sentinel) => {
+        if (document.visibilityState !== 'visible') {
+          sentinel.release?.().catch(() => {});
+          return;
+        }
+        wakeLockSentinel = sentinel;
+        sentinel.addEventListener?.('release', () => {
+          if (wakeLockSentinel === sentinel) wakeLockSentinel = null;
+        }, { once: true });
+      })
+      .catch(() => {})
+      .finally(() => {
+        wakeLockInFlight = null;
+      });
+    return wakeLockInFlight;
   }
 
   function initAvatarPicker() {
@@ -163,6 +351,7 @@ if (typeof document !== 'undefined') {
     socket = ws;
 
     ws.addEventListener('open', () => {
+      setConnected(true);
       $('conn-status').textContent = 'Connected to TV ✓';
       const token = localStorage.getItem(STORAGE_KEY);
       if (token) {
@@ -183,10 +372,14 @@ if (typeof document !== 'undefined') {
         countdownAt = Date.now();
         renderState(msg);
       } else if (msg.t === 'metaphor_rejected') {
+        submittingMetaphor = false;
+        syncInteractiveControls();
         $('metaphor-error').textContent = msg.reason || 'Try making it more metaphorical!';
         $('metaphor-error').hidden = false;
         vibrate([30, 40, 30]);
       } else if (msg.t === 'error') {
+        optimisticVoteId = null;
+        submittingMetaphor = false;
         if (msg.code === 'bad_token') {
           localStorage.removeItem(STORAGE_KEY);
           showView('view-join');
@@ -200,10 +393,13 @@ if (typeof document !== 'undefined') {
             showToast(text);
           }
         }
+        if (state) renderState(state);
+        else syncInteractiveControls();
       }
     });
 
     ws.addEventListener('close', () => {
+      setConnected(false);
       $('conn-status').textContent = 'Reconnecting to TV…';
       reconnectTimer = setTimeout(connect, 1500);
     });
@@ -241,19 +437,38 @@ if (typeof document !== 'undefined') {
     $('me-sub').textContent = badges.join(' · ');
     $('me-score').textContent = String(s.you.score);
 
+    const revealHostOptions = $('reveal-host-options');
+    if (revealHostOptions) {
+      const showHostMenu = Boolean(s.you?.isHost && s.phase === 'REVEAL');
+      if (revealHostOptions.hidden !== !showHostMenu) {
+        revealHostOptions.hidden = !showHostMenu;
+      }
+      if (!showHostMenu && revealHostOptions.open) {
+        revealHostOptions.open = false;
+        resetEndGameArm();
+      }
+    }
+
     const turnKey = `${s.phase}:${s.cycleNumber}:${s.turnNumber}:${s.secretLesson || ''}`;
     if (turnKey !== lastTurnKey) {
       lastTurnKey = turnKey;
       doubleDownArmed = false;
+      optimisticVoteId = null;
+      submittingMetaphor = false;
+      resetAllArmedButtons();
       if (s.phase === 'WRITING' && s.secretLesson) {
         $('metaphor-input').value = '';
         $('metaphor-error').hidden = true;
         $('sparks-list').hidden = true;
         wildcardAccepted = false;
+        setSecretVeiled(false);
       }
       if (s.phase === 'WRITING' && $('silly-input')) {
         $('silly-input').value = '';
       }
+    }
+    if (s.myChoiceId) {
+      optimisticVoteId = null;
     }
 
     if (s.phase === 'LOBBY') {
@@ -273,9 +488,10 @@ if (typeof document !== 'undefined') {
         const strictBtn = $('toggle-strict');
         strictBtn.textContent = s.config.strictMetaphorGuard ? 'ON' : 'OFF';
         strictBtn.classList.toggle('on', !!s.config.strictMetaphorGuard);
-        $('btn-start').disabled = !s.canStart;
+        $('btn-start').disabled = !isConnected || !s.canStart;
         $('start-hint').textContent = s.startHint || `${s.players.length} players ready to play!`;
       }
+      syncInteractiveControls();
       return;
     }
 
@@ -304,8 +520,14 @@ if (typeof document !== 'undefined') {
         $('forbidden-list').innerHTML = roots.map((w) => `<span class="forbidden-tag" data-word="${escapeHtml(w)}">${escapeHtml(w)}</span>`).join('');
         $('sparks-list').innerHTML = (s.secretSparks || []).map((sp) => `<span class="spark-chip">✨ ${escapeHtml(sp)}</span>`).join('');
         const rerollBtn = $('btn-reroll');
-        rerollBtn.disabled = (s.rerollsLeft || 0) <= 0;
-        rerollBtn.textContent = s.rerollsLeft > 0 ? `🎲 Swap Secret Lesson (${s.rerollsLeft} left)` : '🎲 Lesson Already Swapped';
+        const rerollsLeft = s.rerollsLeft || 0;
+        rerollBtn.disabled = !isConnected || rerollsLeft <= 0;
+        if (rerollsLeft <= 0) {
+          resetSwapArm();
+        } else if (Date.now() >= swapArmedUntilMs) {
+          rerollBtn.classList.remove('armed');
+          rerollBtn.textContent = `🎲 Swap Secret Lesson (${rerollsLeft} left)`;
+        }
         updateDraftFeedback();
       } else {
         showView('view-wait-write');
@@ -326,6 +548,7 @@ if (typeof document !== 'undefined') {
         $('silly-sent-box').hidden = !hasSentSilly;
         if (hasSentSilly) $('my-silly-preview').textContent = `“${s.mySillyProverb}”`;
       }
+      syncInteractiveControls();
       updateTimers();
       return;
     }
@@ -355,12 +578,17 @@ if (typeof document !== 'undefined') {
         $('guess-sage-notice').querySelector('p').textContent = 'Root for your friends to decode your metaphor — you earn points for every right guess!';
       }
 
-      const locked = !cannotVote && !!s.myChoiceId;
+      const effectiveChoiceId = s.myChoiceId || optimisticVoteId;
+      const serverLocked = !cannotVote && !!s.myChoiceId;
+      const localLocked = !cannotVote && !s.myChoiceId && !!optimisticVoteId;
+      const locked = serverLocked || localLocked;
       $('guess-locked-notice').hidden = !locked;
       if (locked) {
-        const chosen = (s.options || []).find((o) => o.id === s.myChoiceId);
-        const dd = s.myDoubleDownActive ? ' (🦉 2× ALL IN!)' : '';
-        $('locked-choice-text').textContent = chosen ? `You picked ${chosen.id}${dd}: “${chosen.text}”` : 'Choice locked!';
+        const chosen = (s.options || []).find((o) => o.id === effectiveChoiceId);
+        const dd = (s.myDoubleDownActive || (localLocked && doubleDownArmed)) ? ' (🦉 2× ALL IN!)' : '';
+        $('locked-choice-text').textContent = chosen
+          ? `You picked ${chosen.id}${dd}: “${chosen.text}”`
+          : 'Choice locked!';
       }
 
       const canDoubleDown = !isTb && !cannotVote && !locked && !!s.doubleDownAvailable;
@@ -374,18 +602,30 @@ if (typeof document !== 'undefined') {
         (s.options || []).forEach((opt) => {
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.className = `option-btn opt-${opt.id}`;
+          const isPicked = opt.id === optimisticVoteId;
+          btn.className = `option-btn opt-${opt.id}${isPicked ? ' optimistic-locked' : ''}`;
+          btn.disabled = !isConnected || localLocked;
           btn.innerHTML = `<span class="opt-badge">${escapeHtml(opt.id)}</span><span>${escapeHtml(opt.text)}</span>`;
           btn.addEventListener('click', () => {
-            vibrate(doubleDownArmed ? [35, 30, 50] : 30);
-            send({ t: 'vote', optionId: opt.id, doubleDown: doubleDownArmed });
+            if (isViewTapGuarded(viewShownAtMs, Date.now())) return;
+            if (optimisticVoteId || state?.myChoiceId) return;
+            const armed = doubleDownArmed;
+            if (!send({ t: 'vote', optionId: opt.id, doubleDown: armed })) return;
+            optimisticVoteId = opt.id;
             doubleDownArmed = false;
+            vibrate(armed ? [35, 30, 50] : 30);
+            list.hidden = true;
+            $('btn-double-down').hidden = true;
+            $('guess-locked-notice').hidden = false;
+            $('locked-choice-text').textContent = `You picked ${opt.id}${armed ? ' (🦉 2× ALL IN!)' : ''}: “${opt.text}”`;
+            $('guess-react-dock').hidden = false;
           });
           list.appendChild(btn);
         });
       }
 
       $('guess-react-dock').hidden = !(cannotVote || locked);
+      syncInteractiveControls();
       updateTimers();
       return;
     }
@@ -440,6 +680,7 @@ if (typeof document !== 'undefined') {
         }).join('');
         $('reveal-silly-list').querySelectorAll('[data-sp-id]').forEach((btn) => {
           btn.addEventListener('click', () => {
+            if (isViewTapGuarded(viewShownAtMs, Date.now())) return;
             vibrate(20);
             send({ t: 'vote_silly_proverb', proverbId: btn.dataset.spId });
           });
@@ -448,7 +689,8 @@ if (typeof document !== 'undefined') {
         spBox.hidden = true;
       }
 
-      $('reveal-host-footer').hidden = !s.you.isHost;
+      $('reveal-host-footer').hidden = !Boolean(s.you?.isHost);
+      syncInteractiveControls();
       return;
     }
 
@@ -463,6 +705,7 @@ if (typeof document !== 'undefined') {
         </div>`
       ).join('');
       $('podium-host-footer').hidden = !s.you.isHost;
+      syncInteractiveControls();
     }
   }
 
@@ -508,15 +751,58 @@ if (typeof document !== 'undefined') {
   // Event bindings
   initAvatarPicker();
   initReactionBars();
+  syncInteractiveControls();
   connect();
+  acquireWakeLock();
   setInterval(updateTimers, 250);
 
-  // Immediately reconnect when the user unlocks their phone or switches back to the browser tab
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && (!socket || socket.readyState !== WebSocket.OPEN)) {
-      connect();
+  $('wait-activities-drawer')?.addEventListener('toggle', updateWaitArcadeState);
+  $('sage-helpers-drawer')?.addEventListener('toggle', (e) => {
+    if (!e.currentTarget.open) {
+      resetPanicArm();
+      resetSwapArm();
     }
   });
+  $('reveal-host-options')?.addEventListener('toggle', (e) => {
+    if (!e.currentTarget.open) resetEndGameArm();
+  });
+  document.addEventListener('pointerdown', (e) => {
+    const hostMenu = $('reveal-host-options');
+    if (hostMenu?.open && !hostMenu.contains(e.target)) {
+      hostMenu.open = false;
+    }
+  }, { passive: true });
+  document.addEventListener('keydown', (e) => {
+    const hostMenu = $('reveal-host-options');
+    if (e.key === 'Escape' && hostMenu?.open) {
+      hostMenu.open = false;
+    }
+  });
+  const secretScrollEl = $('secret-scroll');
+  if (secretScrollEl) {
+    const toggleVeil = () => setSecretVeiled(!secretScrollEl.classList.contains('veiled'));
+    secretScrollEl.addEventListener('click', toggleVeil);
+    secretScrollEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        toggleVeil();
+      }
+    });
+  }
+
+  // Reconnect & re-acquire wake lock when returning to foreground
+  document.addEventListener('visibilitychange', () => {
+    updateWaitArcadeState();
+    if (document.visibilityState === 'visible') {
+      acquireWakeLock();
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        connect();
+      }
+    }
+  });
+  document.addEventListener('pointerdown', () => {
+    if (!wakeLockSentinel) acquireWakeLock();
+  }, { passive: true });
 
   $('join-form').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -528,6 +814,7 @@ if (typeof document !== 'undefined') {
 
   document.querySelectorAll('.seg-group').forEach((grp) => {
     grp.addEventListener('click', (e) => {
+      if (isViewTapGuarded(viewShownAtMs, Date.now())) return;
       const btn = e.target.closest('.seg');
       if (!btn || !state?.you?.isHost) return;
       const setting = grp.dataset.setting;
@@ -539,20 +826,32 @@ if (typeof document !== 'undefined') {
   });
 
   $('toggle-strict').addEventListener('click', () => {
+    if (isViewTapGuarded(viewShownAtMs, Date.now())) return;
     if (!state?.you?.isHost) return;
     send({ t: 'config', strictMetaphorGuard: !state.config.strictMetaphorGuard });
   });
-  $('btn-add-bot').addEventListener('click', () => send({ t: 'add_bot' }));
-  $('btn-rm-bot').addEventListener('click', () => send({ t: 'remove_bot' }));
-  $('btn-start').addEventListener('click', () => send({ t: 'start' }));
+  $('btn-add-bot').addEventListener('click', () => {
+    if (isViewTapGuarded(viewShownAtMs, Date.now())) return;
+    send({ t: 'add_bot' });
+  });
+  $('btn-rm-bot').addEventListener('click', () => {
+    if (isViewTapGuarded(viewShownAtMs, Date.now())) return;
+    send({ t: 'remove_bot' });
+  });
+  $('btn-start').addEventListener('click', () => {
+    if (isViewTapGuarded(viewShownAtMs, Date.now())) return;
+    send({ t: 'start' });
+  });
 
   $('wildcard-card').addEventListener('click', () => {
+    if (isViewTapGuarded(viewShownAtMs, Date.now())) return;
     wildcardAccepted = !wildcardAccepted;
     vibrate(20);
     syncWildcardUi(state?.offeredWildcard);
   });
 
   $('btn-double-down').addEventListener('click', () => {
+    if (isViewTapGuarded(viewShownAtMs, Date.now())) return;
     doubleDownArmed = !doubleDownArmed;
     vibrate(25);
     syncDoubleDownUi();
@@ -560,6 +859,7 @@ if (typeof document !== 'undefined') {
 
   $('metaphor-input').addEventListener('input', () => {
     $('metaphor-error').hidden = true;
+    resetPanicArm();
     updateDraftFeedback();
     const now = Date.now();
     if (now - typingThrottle > 350) {
@@ -603,7 +903,25 @@ if (typeof document !== 'undefined') {
   });
 
   $('btn-panic-draft')?.addEventListener('click', () => {
+    if (isViewTapGuarded(viewShownAtMs, Date.now())) return;
     const inp = $('metaphor-input');
+    const hasDraft = (inp?.value || '').trim().length > 0;
+    if (hasDraft) {
+      const next = advanceTwoTap(panicArmedUntilMs, Date.now(), 3500);
+      panicArmedUntilMs = next.armedUntilMs;
+      clearTimeout(panicArmTimer);
+      if (!next.confirmed) {
+        const btn = $('btn-panic-draft');
+        if (btn) {
+          btn.classList.add('armed');
+          btn.textContent = 'Tap again to overwrite draft';
+        }
+        panicArmTimer = setTimeout(resetPanicArm, 3500);
+        vibrate(20);
+        return;
+      }
+    }
+    resetPanicArm();
     inp.value = PANIC_DRAFTS[Math.floor(Math.random() * PANIC_DRAFTS.length)];
     updateDraftFeedback();
     send({ t: 'typing', chars: inp.value.trim().length, text: inp.value });
@@ -611,18 +929,64 @@ if (typeof document !== 'undefined') {
   });
 
   $('btn-submit-metaphor').addEventListener('click', () => {
+    if (isViewTapGuarded(viewShownAtMs, Date.now())) return;
+    if (submittingMetaphor) return;
     const text = $('metaphor-input').value.trim();
-    send({ t: 'submit_metaphor', text, wildcardAccepted });
+    if (!send({ t: 'submit_metaphor', text, wildcardAccepted })) return;
+    submittingMetaphor = true;
+    syncInteractiveControls();
   });
 
-  $('btn-reroll').addEventListener('click', () => send({ t: 'reroll' }));
+  $('btn-reroll').addEventListener('click', () => {
+    if (isViewTapGuarded(viewShownAtMs, Date.now())) return;
+    if ((state?.rerollsLeft || 0) <= 0) return;
+    const next = advanceTwoTap(swapArmedUntilMs, Date.now(), 3500);
+    swapArmedUntilMs = next.armedUntilMs;
+    clearTimeout(swapArmTimer);
+    if (!next.confirmed) {
+      const btn = $('btn-reroll');
+      if (btn) {
+        btn.classList.add('armed');
+        btn.textContent = 'Tap again · Uses 1 swap';
+      }
+      swapArmTimer = setTimeout(resetSwapArm, 3500);
+      vibrate(20);
+      return;
+    }
+    resetSwapArm();
+    send({ t: 'reroll' });
+  });
   $('btn-applause').addEventListener('click', () => {
+    if (isViewTapGuarded(viewShownAtMs, Date.now())) return;
     vibrate(25);
     send({ t: 'applause' });
   });
-  $('btn-next').addEventListener('click', () => send({ t: 'next' }));
-  $('btn-end-early').addEventListener('click', () => send({ t: 'end_game' }));
-  $('btn-play-again').addEventListener('click', () => send({ t: 'play_again' }));
+  $('btn-next').addEventListener('click', () => {
+    if (isViewTapGuarded(viewShownAtMs, Date.now())) return;
+    send({ t: 'next' });
+  });
+  $('btn-end-early').addEventListener('click', () => {
+    if (isViewTapGuarded(viewShownAtMs, Date.now())) return;
+    const next = advanceEndGameTap(endGameTapState, Date.now(), 3500);
+    endGameTapState = { armedUntilMs: next.armedUntilMs };
+    clearTimeout(endGameArmTimer);
+    if (!next.confirmed) {
+      const btn = $('btn-end-early');
+      if (btn) {
+        btn.classList.add('armed');
+        btn.textContent = 'Tap again to End Game';
+      }
+      endGameArmTimer = setTimeout(resetEndGameArm, 3500);
+      vibrate(20);
+      return;
+    }
+    resetEndGameArm();
+    send({ t: 'end_game' });
+  });
+  $('btn-play-again').addEventListener('click', () => {
+    if (isViewTapGuarded(viewShownAtMs, Date.now())) return;
+    send({ t: 'play_again' });
+  });
 
   // While-you-wait Owl Tapper mini-game + Silly Proverb generator
   const SILLY_PROVERBS = [
@@ -710,6 +1074,7 @@ if (typeof document !== 'undefined') {
   });
 
   $('btn-submit-silly')?.addEventListener('click', () => {
+    if (isViewTapGuarded(viewShownAtMs, Date.now())) return;
     const text = ($('silly-input')?.value || '').trim();
     if (text.length < 4) {
       showToast('Write at least 4 characters for your silly proverb!');

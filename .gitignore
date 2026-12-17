@@ -16,3 +16,14 @@ key.properties
 blackboard/
 tmp/
 *.log
+
+# Added by workspace organization
+.env
+.env.*
+!.env.example
+*.p8
+*.pem
+*/build/
+qa_shots/
+qa-reports/
+firebase-debug.log

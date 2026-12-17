@@ -11,6 +11,11 @@
   <div class="bg-orb orb-1" aria-hidden="true"></div>
   <div class="bg-orb orb-2" aria-hidden="true"></div>
 
+  <div id="offline-banner" class="offline-banner" role="status" aria-live="polite" hidden>
+    <span class="offline-dot" aria-hidden="true"></span>
+    <span>Reconnecting to TV…</span>
+  </div>
+
   <header class="topbar" id="topbar" hidden>
     <div class="me-pill">
       <span class="me-avatar" id="me-avatar">🦉</span>
@@ -19,9 +24,17 @@
         <span class="me-sub" id="me-sub">Rank #1</span>
       </div>
     </div>
-    <div class="score-pill">
-      <span class="score-val" id="me-score">0</span>
-      <span class="score-lbl">PTS</span>
+    <div class="topbar-right">
+      <div class="score-pill">
+        <span class="score-val" id="me-score">0</span>
+        <span class="score-lbl">PTS</span>
+      </div>
+      <details class="helpers-drawer topbar-host-menu" id="reveal-host-options" hidden>
+        <summary class="drawer-summary topbar-host-summary" aria-label="Host Match Options">⚙</summary>
+        <div class="drawer-body topbar-host-popover">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-end-early">End Game</button>
+        </div>
+      </details>
     </div>
   </header>
 
@@ -56,63 +69,67 @@
 
       <div class="host-panel" id="host-panel" hidden>
         <div class="panel-title">👑 Host Controls</div>
-
-        <div class="setting-row">
-          <span>Play Mode</span>
-          <div class="seg-group" data-setting="mode">
-            <button type="button" class="seg" data-val="PARTY_SPRINT">⚡ Sprint</button>
-            <button type="button" class="seg" data-val="CLASSIC_TURNS">🪶 Turns</button>
-          </div>
-        </div>
-
-        <div class="setting-row">
-          <span>Wisdom Pack</span>
-          <div class="seg-group" data-setting="pack">
-            <button type="button" class="seg" data-val="ALL">Mix</button>
-            <button type="button" class="seg" data-val="CLASSIC">Classic</button>
-            <button type="button" class="seg" data-val="MODERN">Funny</button>
-          </div>
-        </div>
-
-        <div class="setting-row">
-          <span>Game Length</span>
-          <div class="seg-group" data-setting="length">
-            <button type="button" class="seg" data-val="QUICK">Quick</button>
-            <button type="button" class="seg" data-val="CLASSIC">Classic</button>
-            <button type="button" class="seg" data-val="MARATHON">Long</button>
-          </div>
-        </div>
-
-        <div class="setting-row">
-          <span>Choices</span>
-          <div class="seg-group" data-setting="optionCount">
-            <button type="button" class="seg" data-val="3">3 Easy</button>
-            <button type="button" class="seg" data-val="4">4 Classic</button>
-            <button type="button" class="seg" data-val="5">5 Hard</button>
-          </div>
-        </div>
-
-        <div class="setting-row">
-          <span>Write Timer</span>
-          <div class="seg-group" data-setting="writeSeconds">
-            <button type="button" class="seg" data-val="60">60s</button>
-            <button type="button" class="seg" data-val="75">75s</button>
-            <button type="button" class="seg" data-val="90">90s</button>
-          </div>
-        </div>
-
-        <div class="setting-row">
-          <span>Strict Metaphor Guard</span>
-          <button type="button" class="toggle-btn" id="toggle-strict">ON</button>
-        </div>
-
-        <div class="bot-row">
-          <button type="button" class="btn btn-ghost" id="btn-add-bot">+ Add AI Bot</button>
-          <button type="button" class="btn btn-ghost" id="btn-rm-bot">− Remove Bot</button>
-        </div>
-
         <p class="hint-line" id="start-hint"></p>
         <button type="button" class="btn btn-gold btn-lg" id="btn-start">Start Game</button>
+
+        <details class="helpers-drawer" id="lobby-settings-drawer">
+          <summary class="drawer-summary">⚙ Customize Game Rules &amp; AI Bots</summary>
+          <div class="drawer-body">
+            <div class="setting-row">
+              <span>Play Mode</span>
+              <div class="seg-group" data-setting="mode">
+                <button type="button" class="seg seg-btn" data-val="PARTY_SPRINT">⚡ Sprint</button>
+                <button type="button" class="seg seg-btn" data-val="CLASSIC_TURNS">🪶 Turns</button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <span>Wisdom Pack</span>
+              <div class="seg-group" data-setting="pack">
+                <button type="button" class="seg seg-btn" data-val="ALL">Mix</button>
+                <button type="button" class="seg seg-btn" data-val="CLASSIC">Classic</button>
+                <button type="button" class="seg seg-btn" data-val="MODERN">Funny</button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <span>Game Length</span>
+              <div class="seg-group" data-setting="length">
+                <button type="button" class="seg seg-btn" data-val="QUICK">Quick</button>
+                <button type="button" class="seg seg-btn" data-val="CLASSIC">Classic</button>
+                <button type="button" class="seg seg-btn" data-val="MARATHON">Long</button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <span>Choices</span>
+              <div class="seg-group" data-setting="optionCount">
+                <button type="button" class="seg seg-btn" data-val="3">3 Easy</button>
+                <button type="button" class="seg seg-btn" data-val="4">4 Classic</button>
+                <button type="button" class="seg seg-btn" data-val="5">5 Hard</button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <span>Write Timer</span>
+              <div class="seg-group" data-setting="writeSeconds">
+                <button type="button" class="seg seg-btn" data-val="60">60s</button>
+                <button type="button" class="seg seg-btn" data-val="75">75s</button>
+                <button type="button" class="seg seg-btn" data-val="90">90s</button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <span>Strict Metaphor Guard</span>
+              <button type="button" class="toggle-btn" id="toggle-strict">ON</button>
+            </div>
+
+            <div class="bot-row">
+              <button type="button" class="btn btn-ghost" id="btn-add-bot">+ Add AI Bot</button>
+              <button type="button" class="btn btn-ghost" id="btn-rm-bot">− Remove Bot</button>
+            </div>
+          </div>
+        </details>
       </div>
     </section>
 
@@ -123,15 +140,9 @@
         <span class="timer-pill" id="write-timer">75s</span>
       </div>
 
-      <div class="secret-scroll">
-        <div class="scroll-kicker">SECRET LIFE LESSON · <span id="sage-theme">Wisdom</span></div>
+      <div class="secret-scroll" id="secret-scroll" role="button" tabindex="0" aria-pressed="false" aria-label="Secret life lesson. Tap to hide or peek.">
+        <div class="scroll-kicker">SECRET LIFE LESSON · <span id="sage-theme">Wisdom</span><span class="scroll-veil-hint" id="scroll-veil-hint"> · Tap to hide</span></div>
         <div class="scroll-lesson" id="secret-lesson">Nobody can be happy alone</div>
-      </div>
-
-      <!-- Watch Out: Competing Decoys Preview -->
-      <div class="decoy-watch-box" id="decoy-watch-box" hidden>
-        <div class="decoy-watch-title">⚠️ Watch Out — Sneaky Decoys on the Board</div>
-        <ul class="decoy-watch-list" id="decoy-watch-list"></ul>
       </div>
 
       <!-- Optional Wildcard Metaphor World Challenge (+40 pts!) -->
@@ -157,34 +168,45 @@
         <span class="char-count" id="char-count">0 / 180</span>
       </div>
 
-      <div class="sparks-box" id="sparks-box">
-        <div class="starter-row" id="starter-chips">
-          <button type="button" class="starter-chip" data-template="A panicked raccoon only ___ when ___">🦝 Raccoon starter</button>
-          <button type="button" class="starter-chip" data-template="My grandma's toaster taught me that ___">🍞 Toaster starter</button>
-          <button type="button" class="starter-chip" data-template="Never let a tiny pirate ___ your ___">🏴‍☠️ Pirate starter</button>
+      <details class="helpers-drawer" id="sage-helpers-drawer">
+        <summary class="drawer-summary">💡 Writing Sparks, Starters &amp; Decoy Watch</summary>
+        <div class="drawer-body">
+          <!-- Watch Out: Competing Decoys Preview -->
+          <div class="decoy-watch-box" id="decoy-watch-box" hidden>
+            <div class="decoy-watch-title">⚠️ Watch Out — Sneaky Decoys on the Board</div>
+            <ul class="decoy-watch-list" id="decoy-watch-list"></ul>
+          </div>
+
+          <div class="sparks-box" id="sparks-box">
+            <div class="starter-row" id="starter-chips">
+              <button type="button" class="starter-chip" data-template="A panicked raccoon only ___ when ___">🦝 Raccoon starter</button>
+              <button type="button" class="starter-chip" data-template="My grandma's toaster taught me that ___">🍞 Toaster starter</button>
+              <button type="button" class="starter-chip" data-template="Never let a tiny pirate ___ your ___">🏴‍☠️ Pirate starter</button>
+            </div>
+            <div class="emoji-helper-row" id="emoji-helper-row">
+              <span class="emoji-helper-lbl">Emoji mode:</span>
+              <button type="button" class="emoji-chip">🦉</button>
+              <button type="button" class="emoji-chip">🔥</button>
+              <button type="button" class="emoji-chip">🦝</button>
+              <button type="button" class="emoji-chip">🍕</button>
+              <button type="button" class="emoji-chip">🚀</button>
+              <button type="button" class="emoji-chip">💥</button>
+              <button type="button" class="emoji-chip">👑</button>
+            </div>
+            <button type="button" class="spark-toggle" id="spark-toggle">💡 Need an imagery spark?</button>
+            <div class="sparks-list" id="sparks-list" hidden></div>
+          </div>
+          <div class="silly-btn-row">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-panic-draft">🎲 Panic Draft</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-reroll">🎲 Swap Lesson (1 left)</button>
+          </div>
         </div>
-        <div class="emoji-helper-row" id="emoji-helper-row">
-          <span class="emoji-helper-lbl">Emoji mode:</span>
-          <button type="button" class="emoji-chip">🦉</button>
-          <button type="button" class="emoji-chip">🔥</button>
-          <button type="button" class="emoji-chip">🦝</button>
-          <button type="button" class="emoji-chip">🍕</button>
-          <button type="button" class="emoji-chip">🚀</button>
-          <button type="button" class="emoji-chip">💥</button>
-          <button type="button" class="emoji-chip">👑</button>
-        </div>
-        <button type="button" class="spark-toggle" id="spark-toggle">💡 Need an imagery spark?</button>
-        <div class="sparks-list" id="sparks-list" hidden></div>
-      </div>
+      </details>
 
       <p class="form-error" id="metaphor-error" hidden></p>
 
       <div class="action-stack">
         <button type="button" class="btn btn-gold btn-lg" id="btn-submit-metaphor">Cast Metaphor ✨</button>
-        <div class="silly-btn-row">
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-panic-draft">🎲 Panic Draft</button>
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-reroll">🎲 Swap Lesson (1 left)</button>
-        </div>
       </div>
     </section>
 
@@ -202,32 +224,37 @@
       </div>
 
       <!-- WHILE-YOU-WAIT SILLY PROVERB SIDE-QUEST + MINI-GAME -->
-      <div class="wait-arcade" id="wait-silly-box">
-        <div class="row-between arcade-head">
-          <span class="arcade-title">🤪 Write a Silly Proverb (Blind Rating!)</span>
-          <span class="arcade-scores">+25 PTS / vote</span>
-        </div>
-        <p class="silly-prompt-hint" id="silly-prompt-hint">Prompt: Never trust a ___ that ___</p>
-        <div id="silly-form">
-          <input type="text" id="silly-input" maxlength="120" placeholder="Type something ridiculous…" />
-          <div class="silly-btn-row">
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-silly-idea">🎲 Idea</button>
-            <button type="button" class="btn btn-gold btn-sm" id="btn-submit-silly">Send 🤪</button>
+      <details class="wait-drawer" id="wait-activities-drawer">
+        <summary class="drawer-summary">🎮 Play while you wait (Silly Proverb &amp; Owl Tapper)</summary>
+        <div class="drawer-body">
+          <div class="wait-arcade" id="wait-silly-box">
+            <div class="row-between arcade-head">
+              <span class="arcade-title">🤪 Write a Silly Proverb (Blind Rating!)</span>
+              <span class="arcade-scores">+25 PTS / vote</span>
+            </div>
+            <p class="silly-prompt-hint" id="silly-prompt-hint">Prompt: Never trust a ___ that ___</p>
+            <div id="silly-form">
+              <input type="text" id="silly-input" maxlength="120" placeholder="Type something ridiculous…" />
+              <div class="silly-btn-row">
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-silly-idea">🎲 Idea</button>
+                <button type="button" class="btn btn-gold btn-sm" id="btn-submit-silly">Send 🤪</button>
+              </div>
+            </div>
+            <div class="silly-sent-box" id="silly-sent-box" hidden>
+              <span class="silly-sent-badge">✅ Queued for blind rating!</span>
+              <p class="silly-quote" id="my-silly-preview"></p>
+            </div>
+          </div>
+
+          <div class="wait-arcade" id="wait-arcade">
+            <div class="row-between arcade-head">
+              <span class="arcade-title">🦉 Catch the Golden Owls!</span>
+              <span class="arcade-scores">Score <b id="arcade-score">0</b> · Best <b id="arcade-best">0</b></span>
+            </div>
+            <div class="arcade-grid" id="arcade-grid" role="group" aria-label="Owl Tapper mini-game"></div>
           </div>
         </div>
-        <div class="silly-sent-box" id="silly-sent-box" hidden>
-          <span class="silly-sent-badge">✅ Queued for blind rating!</span>
-          <p class="silly-quote" id="my-silly-preview"></p>
-        </div>
-      </div>
-
-      <div class="wait-arcade" id="wait-arcade">
-        <div class="row-between arcade-head">
-          <span class="arcade-title">🦉 Catch the Golden Owls!</span>
-          <span class="arcade-scores">Score <b id="arcade-score">0</b> · Best <b id="arcade-best">0</b></span>
-        </div>
-        <div class="arcade-grid" id="arcade-grid" role="group" aria-label="Owl Tapper mini-game"></div>
-      </div>
+      </details>
 
       <div class="react-dock">
         <span class="react-label">Toss a live reaction onto the TV:</span>
@@ -259,13 +286,13 @@
         <p class="muted">Root for your friends to decode your metaphor — you earn points for every right guess!</p>
       </div>
 
+      <div class="options-list" id="options-list"></div>
+
       <div id="guess-locked-notice" class="locked-box" hidden>
         <div class="big-emoji">🔒</div>
         <h3>Answer Locked!</h3>
         <p class="muted" id="locked-choice-text">Waiting for the reveal on the TV…</p>
       </div>
-
-      <div class="options-list" id="options-list"></div>
 
       <div class="react-dock" id="guess-react-dock" hidden>
         <span class="react-label">React live on the TV:</span>
@@ -304,8 +331,9 @@
       </div>
 
       <div class="host-footer" id="reveal-host-footer" hidden>
-        <button type="button" class="btn btn-gold btn-lg" id="btn-next">Next Round →</button>
-        <button type="button" class="btn btn-ghost btn-sm" id="btn-end-early">End Game</button>
+        <div class="host-next-dock">
+          <button type="button" class="btn btn-gold btn-lg" id="btn-next">Next Round →</button>
+        </div>
       </div>
     </section>
 
