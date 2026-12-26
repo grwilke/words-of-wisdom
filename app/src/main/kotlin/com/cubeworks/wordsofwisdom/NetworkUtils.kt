@@ -40,7 +40,9 @@ object NetworkUtils {
     const val JOIN_BRIDGE_URL = "https://grwilke.github.io/words-of-wisdom/join/"
 
     fun currentLanAddress(context: Context): Inet4Address? =
-        chooseBestIpv4(activeNetworkAddresses(context)) ?: chooseBestIpv4(interfaceAddresses())
+        ChromeOsNetwork.hostLanIpv4()?.let { InetAddress.getByName(it) as? Inet4Address }
+            ?: chooseBestIpv4(activeNetworkAddresses(context))
+            ?: chooseBestIpv4(interfaceAddresses())
 
     private fun activeNetworkAddresses(context: Context): List<InetAddress> = runCatching {
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return emptyList()
